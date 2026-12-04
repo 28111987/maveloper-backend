@@ -6,7 +6,7 @@
 //   placed to https://topaz-15---engine-f6n4shfhqq-el.a.run.app; a client's order with that prefix, and every
 //   order without it, goes to the main address as today; fail closed, never a fall-back.
 import { readFileSync } from "node:fs";
-import { parseTestRoute, taggedEngineUrl, decideEngineRoute, isPlatformOwnerById } from "./engine-test-route.js";
+import { parseTestRoute, taggedEngineUrl, decideEngineRoute, isPlatformOwnerById, testRouteTesters, isTestRouteAllowedById } from "./engine-test-route.js";
 import { dropboxErrorDetail } from "./dropbox-upload.js";
 
 let pass = 0, fail = 0;
@@ -73,6 +73,38 @@ let threw = false;
 try { await isPlatformOwnerById({ db: fakeDb([], null, true), envOwners: [], userId: "u1" }); } catch { threw = true; }
 eq("a failed user lookup throws (so a routed order fails closed)", true, threw);
 
+// ── 4 DEC: NAMED TESTERS (engine chat CLEAR 13:43: "an order whose ID starts with FW- and is placed by a
+//    listed tester goes to the test route exactly as a platform owner's does. Everyone else is unchanged.")
+const FW = "FW-=topaz-26";
+const FW_URL = "https://topaz-26---engine-f6n4shfhqq-el.a.run.app";
+const TESTERS = testRouteTesters({ ENGINE_TEST_ROUTE_TESTERS: " Dev1@Mavlers.com, dev2@mavlers.com ,not-an-address,,a@b " });
+eq("the tester list: lower-cased addresses, junk dropped", ["dev1@mavlers.com", "dev2@mavlers.com"], TESTERS);
+eq("no variable: no testers", [], testRouteTesters({}));
+eq("empty variable: no testers", [], testRouteTesters({ ENGINE_TEST_ROUTE_TESTERS: "  " }));
+const allowed = (mail, ownerEmails = []) => () =>
+  isTestRouteAllowedById({ db: fakeDb(ownerEmails, mail), envOwners: [], envTesters: TESTERS, userId: "u9" });
+eq("a LISTED TESTER's FW- order goes to the tag", { base: FW_URL, routed: true, tag: "topaz-26", prefix: "FW-" },
+  await decideEngineRoute({ raw: FW, mainUrl: MAIN, orderId: "FW-ACME-WELCOME-01", isOwner: allowed("dev1@mavlers.com") }));
+eq("a tester is matched case-insensitively", FW_URL,
+  (await decideEngineRoute({ raw: FW, mainUrl: MAIN, orderId: "FW-1", isOwner: allowed("DEV2@MAVLERS.COM") })).base);
+eq("a tester's order WITHOUT the prefix goes to the main address", MAIN,
+  (await decideEngineRoute({ raw: FW, mainUrl: MAIN, orderId: "ACME-01", isOwner: allowed("dev1@mavlers.com") })).base);
+eq("someone NOT listed and not an owner: main, as before", { base: MAIN, routed: false, why: "not-owner" },
+  await decideEngineRoute({ raw: FW, mainUrl: MAIN, orderId: "FW-1", isOwner: allowed("megan@inboxarmy.com") }));
+eq("the owner still routes with testers listed", FW_URL,
+  (await decideEngineRoute({ raw: FW, mainUrl: MAIN, orderId: "FW-1", isOwner: allowed("shrujal@mavlers.com", ["shrujal@mavlers.com"]) })).base);
+eq("with no testers listed the owner is the only one routed (as 72a1359)", [true, false], [
+  await isTestRouteAllowedById({ db: fakeDb(["shrujal@mavlers.com"], "shrujal@mavlers.com"), envOwners: [], envTesters: [], userId: "u1" }),
+  await isTestRouteAllowedById({ db: fakeDb(["shrujal@mavlers.com"], "dev1@mavlers.com"), envOwners: [], envTesters: [], userId: "u1" })]);
+eq("the signed-in caller's email is used before any lookup", true,
+  await isTestRouteAllowedById({ db: fakeDb([], null, true), envOwners: [], envTesters: TESTERS, userId: "u1", email: "dev1@mavlers.com" }));
+let threw2 = false;
+try { await isTestRouteAllowedById({ db: fakeDb([], null, true), envOwners: [], envTesters: TESTERS, userId: "u1" }); } catch { threw2 = true; }
+eq("a failed user lookup still throws (the routed order fails closed)", true, threw2);
+const down2 = await decideEngineRoute({ raw: FW, mainUrl: MAIN, orderId: "FW-1", isOwner: async () => { throw new Error("db down"); } });
+eq("lookup down: the FW- order fails naming the tag, never the main engine", [null, true], [down2.base, /engine tag topaz-26: could not confirm/.test(down2.error)]);
+eq("no user on the order: not routed", false, await isTestRouteAllowedById({ db: fakeDb([], null), envOwners: [], envTesters: TESTERS, userId: null }));
+
 // ── THE WIRING IN server.js (fails on fade813, which has none of it) ──────
 const src = readFileSync(new URL("./server.js", import.meta.url), "utf8");
 eq("dispatch posts to engineBase, not MAC_BRIDGE_URL", [true, false],
@@ -85,6 +117,9 @@ eq("every health wait in the dispatch asks the same engine", 3, (src.match(/wait
 eq("the order path reads ENGINE_TEST_ROUTE and passes the route", [true, true],
   // \r?\n: on a Windows checkout server.js has CRLF line endings (the 25 NOV run on the owner's machine).
   [src.includes("raw: process.env.ENGINE_TEST_ROUTE,"), /\n {10}engineRoute,\r?\n {8}\}\);/.test(src)]);
+eq("4 DEC: the order path asks owners OR listed testers, from ENGINE_TEST_ROUTE_TESTERS", [true, false],
+  [src.includes("isOwner: () => isTestRouteAllowedById({ db: supabaseAdmin, envOwners: platformOwners(process.env), envTesters: testRouteTesters(process.env),"),
+   src.includes("isOwner: () => isPlatformOwnerById(")]);
 eq("an unrouted order's log line, pending entry and two delivery_meta writes gain no key", 4, (src.match(/\.\.\.\(engineTag \? \{ engine(Tag|Base) \} : \{\}\)/g) || []).length);
 eq("the health message for an unrouted order is unchanged", true,
   src.includes('`engine${engineTag ? " tag " + engineTag : ""} did not answer /health within'));

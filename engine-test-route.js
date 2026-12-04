@@ -29,6 +29,17 @@
  *
  * Only someone with Railway access can set the variable, and only a platform
  * owner's order is routed, so a client cannot reach a test revision.
+ *
+ * 4 DEC 2026, FW-1 DEVELOPER TESTING (engine chat CLEAR 13:43): NAMED TESTERS.
+ *
+ *   ENGINE_TEST_ROUTE_TESTERS=dev1@mavlers.com,dev2@mavlers.com
+ *
+ * A prefixed order placed by a listed tester is routed exactly as a platform
+ * owner's is. Listing gives NO other power: a tester is not a platform owner
+ * anywhere else (spaces, admin, order control). The email is the signed-in
+ * caller's, or the auth user the order row names, never a body field; matched
+ * case-insensitively. Unset, empty or holding no valid address: nothing changes.
+ * The list is asked only when the prefix matches, like the owner check.
  */
 
 /** "PREFIX=tag". The prefix: 2 to 40 of A-Z a-z 0-9 _ -. The tag: a Cloud Run revision tag. */
@@ -75,7 +86,7 @@ export async function decideEngineRoute({ raw, mainUrl, orderId, isOwner }) {
     owner = (await isOwner()) === true;
   } catch (e) {
     return { base: null, routed: true, tag: route.tag, prefix: route.prefix,
-      error: "test order for engine tag " + route.tag + ": could not confirm the platform owner (" + String((e && e.message) || e).slice(0, 120) + "); not sent" };
+      error: "test order for engine tag " + route.tag + ": could not confirm the platform owner or a listed tester (" + String((e && e.message) || e).slice(0, 120) + "); not sent" };
   }
   if (!owner) return main("not-owner");
   const base = taggedEngineUrl(mainUrl, route.tag);
@@ -109,4 +120,31 @@ export async function isPlatformOwnerById({ db, envOwners, userId, email }) {
   return Array.isArray(data) && data.length > 0;
 }
 
-export default { parseTestRoute, taggedEngineUrl, decideEngineRoute, isPlatformOwnerById };
+/** The named testers from ENGINE_TEST_ROUTE_TESTERS: lower-cased addresses; anything that is not an address is dropped. */
+const MAIL_RE = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
+export function testRouteTesters(env) {
+  return String((env && env.ENGINE_TEST_ROUTE_TESTERS) || "")
+    .split(/[,\s]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => MAIL_RE.test(x));
+}
+
+/**
+ * May this person's prefixed order go to the test route? A listed tester, or a
+ * platform owner (isPlatformOwnerById, unchanged). The email is resolved the
+ * same way; a failed lookup throws, so the routed order fails closed.
+ */
+export async function isTestRouteAllowedById({ db, envOwners, envTesters, userId, email }) {
+  let mail = typeof email === "string" && email ? email : null;
+  if (!mail) {
+    if (!userId) return false;
+    const { data, error } = await db.auth.admin.getUserById(userId);
+    if (error) throw new Error("user lookup failed: " + error.message);
+    mail = data && data.user && data.user.email ? data.user.email : null;
+    if (!mail) return false;
+  }
+  if ((envTesters || []).includes(mail.toLowerCase())) return true;
+  return isPlatformOwnerById({ db, envOwners, userId, email: mail });
+}
+
+export default { parseTestRoute, taggedEngineUrl, decideEngineRoute, isPlatformOwnerById, testRouteTesters, isTestRouteAllowedById };

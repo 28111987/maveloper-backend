@@ -14,7 +14,7 @@ import { Agent, setGlobalDispatcher, getGlobalDispatcher } from "undici";
 import { createQueueRunner, engineUpdateLimits, isDrainAnswer, retryAfterSeconds, bridgeSecretConfig, bridgeSecretAccepts } from "./queue-runner.js";
 import { createSpacesRoutes, platformOwners } from "./spaces.js";
 // 25 NOV: one prefixed test order from a platform owner to a named engine revision (TOPAZ gate 9).
-import { decideEngineRoute, isPlatformOwnerById } from "./engine-test-route.js";
+import { decideEngineRoute, isTestRouteAllowedById, testRouteTesters } from "./engine-test-route.js";
 import { createRouteDoors } from "./route-doors.js";
 import { createOrderActions } from "./order-actions.js";
 import { plainReason, figmaCannotOpen, figmaCannotOpenEither, figmaConnectionEnded, accountNameOf, NO_FIGMA_ACCOUNT, NO_SPACE_FIGMA, lateResultNote, lateResultDelivered, ENGINE_RESENT } from "./order-words.js";
@@ -3665,11 +3665,12 @@ app.post("/generate-from-figma", generateLimiter, ...doors.generate, async (req,
         // 25 NOV: an owner's prefixed test order goes to the engine tag named in
         // ENGINE_TEST_ROUTE; every other order to the main engine, as before.
         // The owner check runs only when the prefix matches.
+        // 4 DEC: a tester named in ENGINE_TEST_ROUTE_TESTERS is routed as an owner is.
         const engineRoute = await decideEngineRoute({
           raw: process.env.ENGINE_TEST_ROUTE,
           mainUrl: MAC_BRIDGE_URL,
           orderId,
-          isOwner: () => isPlatformOwnerById({ db: supabaseAdmin, envOwners: platformOwners(process.env), userId: ordererId, email: req.user ? req.user.email : null }),
+          isOwner: () => isTestRouteAllowedById({ db: supabaseAdmin, envOwners: platformOwners(process.env), envTesters: testRouteTesters(process.env), userId: ordererId, email: req.user ? req.user.email : null }),
         });
         if (engineRoute.routed) {
           log(engineRoute.error ? "error" : "info", "Engine test route", { requestId: req.id, orderId, tag: engineRoute.tag, prefix: engineRoute.prefix, routed: Boolean(engineRoute.base), error: engineRoute.error || null });
