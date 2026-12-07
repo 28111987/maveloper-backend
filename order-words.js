@@ -194,6 +194,17 @@ function oursIn(s) {
   return null;
 }
 
+// The engine's client sentences begin with one of these. "open this Figma file"
+// is the backend's own wording (figmaCannotOpen) and is never taken from here.
+const ENGINE_SENTENCE = /Mavloper (?:could not (?!open this Figma file)|found nothing|wrote this design)/;
+
+function engineSentenceIn(s) {
+  const m = ENGINE_SENTENCE.exec(s);
+  if (!m) return null;
+  const out = s.slice(m.index).split(/\r?\n[ \t]*\r?\n/)[0].trim();
+  return out || null;
+}
+
 /**
  * The raw reason -> the sentence a client reads. The order of the tests is the
  * order of specificity; anything unrecognised is an internal failure, said so
@@ -219,6 +230,17 @@ export function plainReason(raw) {
   if (/Figma did not render|FIGMA_RENDER_INCOMPLETE/i.test(s)) {
     return /\b429\b|too many requests|rate[- ]?limit/i.test(s) ? FIGMA_TOO_MANY : FIGMA_PICTURES_MISSING;
   }
+  // ★ 7 DEC: THE ENGINE'S OWN CLIENT SENTENCE IS PASSED THROUGH AS WRITTEN.
+  // A deliberate engine refusal (Test_U8, FRAMEWORK_NOT_WRITTEN) already says
+  // what happened in client words, and it fell to INTERNAL ("stopped on our
+  // side"), which is false for it. Found anywhere in the reason, because the
+  // stored reason carries a handler prefix; cut at the first blank line, after
+  // which the engine's technical record begins. Placed AFTER the engine-state
+  // and Figma-render rules, so an update or a Figma 429 keeps its own sentence
+  // (HAMILTON), and BEFORE the keyword rules, whose words can sit in the
+  // technical record and would rewrite the engine's sentence.
+  const engine = engineSentenceIn(s);
+  if (engine) return engine;
   // the handler's user errors: a wrong link, a page instead of a frame, several frames
   if (/Multiple email frames|Invalid Figma URL|Figma URL|node-id|Copy link|email-shaped|email design frame|no content\. Check the URL/i.test(s)) {
     return BAD_LINK;
