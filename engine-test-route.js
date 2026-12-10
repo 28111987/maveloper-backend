@@ -147,4 +147,28 @@ export async function isTestRouteAllowedById({ db, envOwners, envTesters, userId
   return isPlatformOwnerById({ db, envOwners, userId, email: mail });
 }
 
-export default { parseTestRoute, taggedEngineUrl, decideEngineRoute, isPlatformOwnerById, testRouteTesters, isTestRouteAllowedById };
+/**
+ * 10 DEC: RETINA_FRAME_ENGINES, the engines that build a frame drawn at double
+ * size (1200 to 1600px) at half size. Comma-separated engine tags, as in
+ * ENGINE_TEST_ROUTE (for example "topaz-33"); the word "main" stands for the
+ * main engine every unrouted order goes to. Case-insensitive. Unset or empty:
+ * no engine, so every such frame is refused, as before 10 DEC.
+ */
+export function retinaFrameEngines(env) {
+  return String((env && env.RETINA_FRAME_ENGINES) || "")
+    .split(",").map((t) => t.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * May this order's engine build a retina frame? A routed order is judged by its
+ * tag, an unrouted one as "main". A routed order that will fail closed (no
+ * address, owner unconfirmed) is never allowed: it is not built anywhere.
+ */
+export function retinaFrameAllowed(route, engines) {
+  const list = Array.isArray(engines) ? engines : [];
+  if (!route) return false;
+  if (route.routed) return !route.error && typeof route.tag === "string" && list.includes(route.tag.toLowerCase());
+  return list.includes("main");
+}
+
+export default { parseTestRoute, taggedEngineUrl, decideEngineRoute, isPlatformOwnerById, testRouteTesters, isTestRouteAllowedById, retinaFrameEngines, retinaFrameAllowed };

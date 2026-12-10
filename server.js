@@ -6,7 +6,7 @@ import { Dropbox } from "dropbox";
 import path from "node:path";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { figmaToDesignSpec } from "./figma-parser.js";
+import { figmaToDesignSpec, isRetinaEmailWidth } from "./figma-parser.js";
 import { renderFigmaNodes, makeFilename, patchSpecImageSrcs, fetchRawImageRefUrls } from "./figma-image-export.js";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import jwt from "jsonwebtoken";
@@ -14,7 +14,7 @@ import { Agent, setGlobalDispatcher, getGlobalDispatcher } from "undici";
 import { createQueueRunner, engineUpdateLimits, isDrainAnswer, retryAfterSeconds, bridgeSecretConfig, bridgeSecretAccepts } from "./queue-runner.js";
 import { createSpacesRoutes, platformOwners } from "./spaces.js";
 // 25 NOV: one prefixed test order from a platform owner to a named engine revision (TOPAZ gate 9).
-import { decideEngineRoute, isTestRouteAllowedById, testRouteTesters } from "./engine-test-route.js";
+import { decideEngineRoute, isTestRouteAllowedById, testRouteTesters, retinaFrameEngines, retinaFrameAllowed } from "./engine-test-route.js";
 import { createRouteDoors } from "./route-doors.js";
 import { createOrderActions } from "./order-actions.js";
 import { plainReason, figmaCannotOpen, figmaCannotOpenEither, figmaConnectionEnded, accountNameOf, NO_FIGMA_ACCOUNT, NO_SPACE_FIGMA, lateResultNote, lateResultDelivered, ENGINE_RESENT } from "./order-words.js";
@@ -3348,6 +3348,31 @@ app.post("/generate-from-figma", generateLimiter, ...doors.generate, async (req,
     const orderIdMatch = sourceFrame.name?.match(/(?:OID|OF)\d{8,}/i);
     const orderId = bodyOrderId
       || (orderIdMatch ? orderIdMatch[0].toUpperCase() : `FIGMA-${Date.now()}`);
+
+    // ── 10 DEC: A FRAME DRAWN AT DOUBLE SIZE GOES ONLY TO AN ENGINE THAT HALVES IT.
+    // The parser accepts a linked frame 1200 to 1600px wide; only an engine named
+    // in RETINA_FRAME_ENGINES builds it at half size. Any other engine would build
+    // it unhalved, so the order is refused here exactly as before 10 DEC: a user
+    // error, 400, and the client reads the wrong-frame sentence. The route is the
+    // same decision the dispatch below makes, with the same inputs; it is taken
+    // here only for a retina frame, so every other order is untouched.
+    if (isRetinaEmailWidth(sourceFrame.width)) {
+      const retinaRoute = await decideEngineRoute({
+        raw: process.env.ENGINE_TEST_ROUTE,
+        mainUrl: MAC_BRIDGE_URL,
+        orderId,
+        isOwner: () => isTestRouteAllowedById({ db: supabaseAdmin, envOwners: platformOwners(process.env), envTesters: testRouteTesters(process.env), userId: ordererId, email: req.user ? req.user.email : null }),
+      });
+      if (!retinaFrameAllowed(retinaRoute, retinaFrameEngines(process.env))) {
+        const engineName = retinaRoute.routed ? `engine ${retinaRoute.tag}` : "main engine";
+        const details =
+          `The pasted Figma URL points to a frame ("${sourceFrame.name}") ${sourceFrame.width}px wide, drawn at double size. ` +
+          `The ${engineName} this order goes to builds email frames 500 to 800px wide only. ` +
+          `In Figma, right-click a 500 to 800px email frame and Copy link to selection.`;
+        log("warn", "Figma parse failed", { requestId: req.id, orderId, error: details, userError: true, retina: true, engine: retinaRoute.routed ? retinaRoute.tag : "main" });
+        return res.status(400).json({ error: "Invalid Figma URL", details, requestId: req.id });
+      }
+    }
 
     log("info", "Figma parse complete", {
       requestId: req.id,

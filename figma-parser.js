@@ -26,6 +26,13 @@ const FIGMA_API_TIMEOUT_MS = 30 * 1000;
 const EMAIL_WIDTH_MIN = 500;
 const EMAIL_WIDTH_MAX = 800;
 const EMAIL_WIDTH_TOLERANCE = 5; // px — allows 595 / 605 / 645 / etc.
+// 10 DEC (owner's retina rule, engine TOPAZ-33): an email drawn at double size.
+// The engine builds a frame 1200px or wider at half size and never halves one
+// under 1200. Accepted ONLY as the frame the link points at (locateEmailFrame
+// case 1); 801 to 1199 stays refused, and a page or section link still looks
+// for 500 to 800 frames alone.
+const RETINA_WIDTH_MIN = 1200;
+const RETINA_WIDTH_MAX = 1600;
 
 // Figma node types we care about (subset of the full Figma type system)
 const TEXT_TYPES = new Set(["TEXT"]);
@@ -184,7 +191,7 @@ export function locateEmailFrame(rootNode) {
   if (!rootNode) throw new Error("Figma node is empty.");
 
   // CASE 1: Direct FRAME or COMPONENT at email size
-  if ((rootNode.type === "FRAME" || rootNode.type === "COMPONENT") && isEmailWidth(getNodeWidth(rootNode))) {
+  if ((rootNode.type === "FRAME" || rootNode.type === "COMPONENT") && isLinkedFrameWidth(getNodeWidth(rootNode))) {
     // D15: a FIXED frame may declare less than it paints. Judge the painted
     // extent; report the disagreement rather than letting it pass unrecorded.
     const paintedH = getPaintedHeight(rootNode);
@@ -232,7 +239,18 @@ export function locateEmailFrame(rootNode) {
     return candidates[0];
   }
 
-  // CASE 3: User pasted a non-frame node (TEXT, GROUP, RECTANGLE, etc.)
+  // CASE 3a: a FRAME or COMPONENT whose width is neither email nor retina email.
+  // 10 DEC: say the width found and the ranges accepted; "not an email design
+  // frame" was false for a frame that is one, only drawn at another size.
+  if (rootNode.type === "FRAME" || rootNode.type === "COMPONENT") {
+    throw new Error(
+      `The pasted Figma URL points to a ${rootNode.type} ("${rootNode.name}") ${Math.round(getNodeWidth(rootNode))}px wide. ` +
+      `An email design frame is ${EMAIL_WIDTH_MIN} to ${EMAIL_WIDTH_MAX}px wide, or ${RETINA_WIDTH_MIN} to ${RETINA_WIDTH_MAX}px when drawn at double size. ` +
+      `In Figma, right-click the email frame and Copy link to selection.`
+    );
+  }
+
+  // CASE 3b: User pasted a non-frame node (TEXT, GROUP, RECTANGLE, etc.)
   throw new Error(
     `The pasted Figma URL points to a ${rootNode.type} ("${rootNode.name}"), not an email design frame. ` +
     `In Figma, click the FRAME that contains your full email design (the tall 600/640/650/680/700px frame), ` +
@@ -322,6 +340,18 @@ function getPaintedHeight(node) {
 
 function isEmailWidth(width) {
   return width >= EMAIL_WIDTH_MIN && width <= EMAIL_WIDTH_MAX;
+}
+
+// An email drawn at double size (the owner's retina rule, 10 DEC).
+export function isRetinaEmailWidth(width) {
+  return width >= RETINA_WIDTH_MIN && width <= RETINA_WIDTH_MAX;
+}
+
+// The frame a link points at directly: an email width, or a retina email width.
+// Whether the engine this order goes to may build a retina frame is decided in
+// the order handler (server.js, RETINA_FRAME_ENGINES), not here.
+function isLinkedFrameWidth(width) {
+  return isEmailWidth(width) || isRetinaEmailWidth(width);
 }
 
 // =====================================================================
