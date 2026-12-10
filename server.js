@@ -3164,7 +3164,7 @@ async function updateJobStatus(jobId, fields, requestId) {
 app.post("/generate-from-figma", generateLimiter, ...doors.generate, async (req, res) => {
   const startTime = Date.now();
   try {
-    const { figmaUrl, emailWidth, primaryFont, secondaryFont, espPlatform, darkMode } = req.body;
+    const { figmaUrl, emailWidth, primaryFont, secondaryFont, espPlatform, darkMode, formattedCode } = req.body;
 
     // --- Validate input ---
     if (!figmaUrl || typeof figmaUrl !== "string") {
@@ -3399,6 +3399,11 @@ app.post("/generate-from-figma", generateLimiter, ...doors.generate, async (req,
     // engine instruction (specs) AND the spec.json the validator reads (designSpec.darkMode).
     const resolvedDarkMode = (darkMode === true || darkMode === "true");   // default (absent/false) = light-only
     designSpec.darkMode = resolvedDarkMode;
+    // 11 DEC: Formatted code (the order's choice, default off). Written into the
+    // spec.json the engine reads, beside darkMode, as a plain boolean. Engines
+    // before TOPAZ-34 ignore it: TOPAZ-32 is always compact, TOPAZ-33 always
+    // indented. Only exactly true (or "true") asks for it.
+    designSpec.formattedCode = (formattedCode === true || formattedCode === "true");
     specs.push(resolvedDarkMode
       ? `DARK_MODE: true (emit dark-mode support: @media prefers-color-scheme:dark block + color-scheme metas + em_dark scaffold)`
       : `DARK_MODE: false (LIGHT-ONLY â€” OMIT the dark-mode @media block and color-scheme metas entirely)`);

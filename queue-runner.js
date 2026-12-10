@@ -91,6 +91,35 @@ export function isMissingEngineColumn(err) {
   return (err.code === '42703' || /does not exist|could not find/i.test(msg)) && /\bengine\b/.test(msg);
 }
 
+// 11 DEC: `formatted_code` (the order's Formatted code choice) is read on top of
+// `engine`, the same way: a database without the column answers 42703 naming
+// it, and the read falls back to the list without it, so no order ever stops
+// dispatching because the column is missing. Named on its own so a missing
+// `engine` is never mistaken for a missing `formatted_code` or the reverse.
+export function isMissingFormattedCodeColumn(err) {
+  if (!err) return false;
+  const msg = String(err.message || '');
+  return (err.code === '42703' || /does not exist|could not find/i.test(msg)) && /\bformatted_code\b/.test(msg);
+}
+
+// The richest select the database answers: engine and formatted_code, then
+// engine alone, then the base list. `read(cols)` runs one select. Returns the
+// first answer that is not a missing-column error for an optional column, and
+// which optional column (if any) was missing, so the caller can say so once.
+export async function readWithOptionalColumns(read) {
+  let missing = null;
+  let res = await read(`${ACTIVE_COLUMNS},engine,formatted_code`);
+  if (res.error && isMissingFormattedCodeColumn(res.error)) {
+    missing = 'formatted_code';
+    res = await read(`${ACTIVE_COLUMNS},engine`);
+  }
+  if (res.error && isMissingEngineColumn(res.error)) {
+    missing = missing ? 'engine,formatted_code' : 'engine';
+    res = await read(ACTIVE_COLUMNS);
+  }
+  return { ...res, missing };
+}
+
 // ── RUN 20: THE SHARED SECRET WITH THE ENGINE, AND ITS ROTATION WINDOW ───────
 // The engine reads BRIDGE_SECRET and, during a rotation, BRIDGE_SECRET_NEXT: it
 // accepts either on what we send it, and its callbacks carry BRIDGE_SECRET only.
@@ -232,6 +261,7 @@ export function createQueueRunner({ supabaseAdmin, startFigmaJobAsync, log, env,
   let heartbeatTimer = null;
   let runnerReqCounter = 0;
   let engineColumnWarned = false; // RUN 18: said once per process, see section C
+  let formattedCodeColumnWarned = false; // 11 DEC: said once per process, see section C
 
   const state = {
     runnerLastSeen: null,
@@ -344,8 +374,7 @@ export function createQueueRunner({ supabaseAdmin, startFigmaJobAsync, log, env,
       return true; // try again next tick
     }
     if (!took || took.length === 0) return true;
-    let { data: row, error: rowErr } = await supabaseAdmin.from('os_queue').select(`${ACTIVE_COLUMNS},engine`).eq('id', r.id).maybeSingle();
-    if (rowErr && isMissingEngineColumn(rowErr)) ({ data: row, error: rowErr } = await supabaseAdmin.from('os_queue').select(ACTIVE_COLUMNS).eq('id', r.id).maybeSingle());
+    let { data: row, error: rowErr } = await readWithOptionalColumns((cols) => supabaseAdmin.from('os_queue').select(cols).eq('id', r.id).maybeSingle());
     if (rowErr || !row || row.status !== 'processing') {
       log('warn', 'Runner: engine-stop re-send found no processing row; nothing sent', { id: r.id, order: r.order_id, error: rowErr ? rowErr.message : null });
       return true;
@@ -386,6 +415,10 @@ export function createQueueRunner({ supabaseAdmin, startFigmaJobAsync, log, env,
     // body is exactly today's; callClaudeCodeBridge decides what reaches the
     // engine (only the exact "TOPAZ" or "DIAMOND").
     if (pick.engine !== null && pick.engine !== undefined) jobBody.engine = pick.engine;
+    // 11 DEC: Formatted code. Sent only when the row says true, so every order
+    // that did not ask for it dispatches exactly the body it did before; the
+    // handler reads an absent field as false.
+    if (pick.formatted_code === true) jobBody.formattedCode = true;
 
     // ── ★★ THE JOIN. THE ONE LINE THAT MAKES AN ORDER USE ITS OWN SPACE'S
     //    FIGMA CREDENTIAL. ────────────────────────────────────────────────
@@ -647,13 +680,14 @@ export function createQueueRunner({ supabaseAdmin, startFigmaJobAsync, log, env,
         .from('os_queue')
         .select(cols)
         .in('status', ['pending', 'processing']);
-      let { data: activeRows, error: activeErr } = await readActive(`${ACTIVE_COLUMNS},engine`);
-      if (activeErr && isMissingEngineColumn(activeErr)) {
-        if (!engineColumnWarned) {
-          engineColumnWarned = true;
-          log('warn', 'Runner: os_queue has no engine column (run 18 migration not applied); dispatching every order with no engine choice', { error: activeErr.message });
-        }
-        ({ data: activeRows, error: activeErr } = await readActive(ACTIVE_COLUMNS));
+      let { data: activeRows, error: activeErr, missing: missingCols } = await readWithOptionalColumns(readActive);
+      if (missingCols && /\bengine\b/.test(missingCols) && !engineColumnWarned) {
+        engineColumnWarned = true;
+        log('warn', 'Runner: os_queue has no engine column (run 18 migration not applied); dispatching every order with no engine choice', { error: 'column os_queue.engine does not exist' });
+      }
+      if (missingCols && /formatted_code/.test(missingCols) && !formattedCodeColumnWarned) {
+        formattedCodeColumnWarned = true;
+        log('warn', 'Runner: os_queue has no formatted_code column (11 DEC migration not applied); dispatching every order as compact code', {});
       }
       if (activeErr) {
         log('warn', 'Runner: active-rows load failed', { error: activeErr.message });
